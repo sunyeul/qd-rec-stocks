@@ -7,6 +7,7 @@ rewrites the business description without company, brand or product names.
 """
 
 import asyncio
+import hashlib
 import json
 import re
 from datetime import date
@@ -17,12 +18,14 @@ from ingest import reader
 from shared.llm import acreate, client, loads_lenient
 
 from . import config
+from .numbers import to_digits
 
 SYSTEM_PROMPT = """You summarize recent news about one listed company for an equity research card.
 
 Rules:
 - Use only the articles given. Do not add outside knowledge.
-- Do not write any number that does not appear in the articles. Prefer words over numbers.
+- Do not write any number that does not appear in the articles. Write
+  the numbers you keep in digits, and leave out the ones that do not matter.
 - "facts": up to 4 short bullets of reported events (results, guidance, deals, products, legal, management).
 - "contested": up to 3 short bullets on points where readings differ or the impact is uncertain.
 - Return JSON: {"facts": [...], "contested": [...]}"""
@@ -39,7 +42,7 @@ _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
 def numbers(text: str) -> set[str]:
-    return {m.replace(",", "") for m in _NUMBER.findall(text)}
+    return {m.replace(",", "") for m in _NUMBER.findall(to_digits(text))}
 
 
 def keep_grounded(bullets, source: str) -> list[str]:
@@ -63,6 +66,11 @@ def article_text(articles: pd.DataFrame) -> str:
         f"- [{str(a.published_at)[:10]}, {a.publisher}] {a.title}. {a.summary or ''}".strip()
         for a in articles.itertuples()
     )
+
+
+def fingerprint(articles: pd.DataFrame) -> str:
+    """Identifies the articles a summary was written from."""
+    return hashlib.sha256(article_text(articles).encode("utf-8")).hexdigest()[:16] if len(articles) else ""
 
 
 async def summarize_one(row: dict, articles: pd.DataFrame, anonymize: bool) -> dict:
@@ -94,26 +102,34 @@ async def summarize_one(row: dict, articles: pd.DataFrame, anonymize: bool) -> d
 
 
 async def build_async(t: date, rows: list[dict], anonymize: bool) -> dict:
-    """Summaries for every row not yet cached, or cached from a different number
-    of articles (news added later); failures are printed and left out, so
-    running again retries only them."""
+    """Summaries for every row not yet cached, or cached from other articles (news
+    collected again); failures are printed and left out, so running again
+    retries only them. Caches from before fingerprints are compared by article count."""
     cache = load(t, anonymize)
     try:
         news = reader.load_news_asof(t)
     except reader.NoSnapshotError:
         news = pd.DataFrame(columns=["ticker"])
     articles_of = {r["ticker"]: news[news["ticker"] == r["ticker"]].head(config.MAX_ARTICLES) for r in rows}
-    todo = [r for r in rows
-            if r["ticker"] not in cache or cache[r["ticker"]].get("n_articles") != len(articles_of[r["ticker"]])]
+
+    def stale(ticker: str) -> bool:
+        done, articles = cache.get(ticker), articles_of[ticker]
+        if done is None or done.get("n_articles") != len(articles):
+            return True
+        return done.get("source", fingerprint(articles)) != fingerprint(articles)
+
+    todo = [r for r in rows if stale(r["ticker"])]
     sem = asyncio.Semaphore(config.SUMMARY_CONCURRENCY)
 
     async def one(row):
         async with sem:
             articles = articles_of[row["ticker"]]
             try:
-                cache[row["ticker"]] = await summarize_one(row, articles, anonymize)
+                cache[row["ticker"]] = {**await summarize_one(row, articles, anonymize),
+                                        "source": fingerprint(articles)}
                 print(f"[summary] {row['ticker']}: {len(articles)} articles")
             except Exception as e:
+                cache.pop(row["ticker"], None)  # an outdated summary must not reach a card
                 print(f"[summary] ERROR {row['ticker']}: {type(e).__name__}: {e}")
 
     await asyncio.gather(*(one(r) for r in todo))

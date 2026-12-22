@@ -7,7 +7,7 @@ _THESIS_RULES = """Write an investment thesis for buying this stock now, for thi
 
 Rules:
 - Use only the information on the stock card. Every number you write in "thesis",
-  "evidence", "catalyst" or "risks" must be copied from the card (rounding is fine).
+  "evidence", "catalyst" or "risks" must be copied from the card (rounding is fine), in digits, with its sign and its own metric.
   Theses that state numbers not on the card are rejected automatically.
 - Do not use knowledge of events or prices after the card's snapshot date.
 - "evidence": 2-4 bullets, each citing a specific line of the card.

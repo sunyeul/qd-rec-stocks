@@ -34,5 +34,7 @@ def window(closes: pd.DataFrame, t: date, days: int) -> pd.DataFrame:
 
 
 def forward_returns(closes: pd.DataFrame, t: date, days: int) -> pd.Series:
+    """Returns over the window. A stock that stops trading inside it (acquired, delisted) is held
+    at its last close instead of dropping out of the averages."""
     w = window(closes, t, days)
-    return w.iloc[-1] / w.iloc[0] - 1
+    return w.ffill().iloc[-1] / w.iloc[0] - 1

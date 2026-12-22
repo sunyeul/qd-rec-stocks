@@ -12,7 +12,7 @@ returns are net of a round-trip cost. Return drivers are labeled by Jev (cached)
 import argparse
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +39,10 @@ def _mean_offdiag(m: np.ndarray) -> float:
     return float((m.sum() - np.trace(m)) / (n * (n - 1))) if n > 1 else float("nan")
 
 
+def _offdiag(m: np.ndarray) -> np.ndarray:
+    return m[~np.eye(len(m), dtype=bool)]
+
+
 def _markdown(df: pd.DataFrame) -> str:
     """A pipe table (pandas' to_markdown needs the tabulate package)."""
     cols = [str(c) for c in df.columns]
@@ -55,13 +59,18 @@ def _forward(closes: pd.DataFrame, t: date, horizon: str) -> pd.Series | None:
 
 
 def portfolio_metrics(tickers: list[str], closes: pd.DataFrame, t: date) -> dict:
-    out = {"n": len(tickers)}
+    fwd = _forward(closes, t, PRIMARY)
+    # Members without a price at t are not in the averages, so they are not counted either.
+    out = {"n": len(tickers) if fwd is None else int(fwd[tickers].notna().sum())}
     for name in HORIZONS:
         fwd = _forward(closes, t, name)
         out[f"excess_{name}"] = (float("nan") if fwd is None else
                                  float(fwd[tickers].mean() - ROUND_TRIP_COST - fwd[BENCHMARK_TICKER]))
-    daily = window(closes, t, HORIZONS[PRIMARY])[tickers].pct_change().dropna()
-    out["holding_corr"] = _mean_offdiag(daily.corr().to_numpy())
+    if _forward(closes, t, PRIMARY) is None:
+        out["holding_corr"] = float("nan")
+    else:
+        daily = window(closes, t, HORIZONS[PRIMARY])[tickers].pct_change(fill_method=None).iloc[1:]
+        out["holding_corr"] = float(np.nanmean(_offdiag(daily.corr().to_numpy()))) if len(tickers) > 1 else float("nan")
     return out
 
 
@@ -88,14 +97,20 @@ def parent_influence(entries: list[dict]) -> float:
 def active_quality_curve(entries: list[dict], batch: int = 10, top: int | None = None) -> list[float]:
     """Mean judge score of the active archive (or of its `top` best ideas) after each
     batch, rebuilt from timestamps. The whole-archive mean can fall while QD-Rec works,
-    because novel ideas are kept even when their score is low; the top-k mean cannot."""
+    because novel ideas are kept even when their score is low. The top-k mean mostly
+    rises with the number of tries, whatever the method; it dips only when a duel
+    replaces a high-scored idea."""
     evaluated = sorted((e for e in entries if e.get("method") != "seed"), key=lambda e: e["created_at"])
     ends = [evaluated[min(i + batch, len(evaluated)) - 1]["created_at"] for i in range(0, len(evaluated), batch)]
+    # An idea leaves when its replacement enters. replaced_at is stamped after the whole batch
+    # was evaluated, so comparing it with `end` counted both of them.
+    created = {e["entry_id"]: e["created_at"] for e in entries}
+    left_at = {e["entry_id"]: created.get(e.get("replaced_by_entry_id"), e.get("replaced_at")) for e in entries}
     curve = []
     for end in ends:
         alive = [e for e in entries
                  if e["created_at"] <= end and e.get("admit_path") not in ("duel_loss", "verifier_fail")
-                 and not e.get("discarded_at") and (not e.get("replaced_at") or e["replaced_at"] > end)]
+                 and not e.get("discarded_at") and (left_at[e["entry_id"]] is None or left_at[e["entry_id"]] > end)]
         scores = sorted((e["judgment"]["score"] for e in alive), reverse=True)
         curve.append(float(np.mean(scores[:top] if top else scores)))
     return curve
@@ -227,7 +242,9 @@ def main(argv=None) -> int:
 
     universes = {t: reader.load_asof("universe", t)["ticker"].tolist() for t in dates}
     all_tickers = sorted({tk for u in universes.values() for tk in u} | {BENCHMARK_TICKER, *ETFS})
-    closes = fetch_closes(all_tickers, dates[0], date.today())
+    # A few days early, so a t on a weekend or holiday still has a close before it.
+    closes = fetch_closes(all_tickers, dates[0] - timedelta(days=7), date.today())
+    closes = closes[closes.index.date < date.today()]  # today's bar may be a price from mid-session
 
     costs_file = Path(args.manifest.replace(".json", "_costs.json"))
     costs = json.loads(costs_file.read_text(encoding="utf-8")) if costs_file.exists() else {}

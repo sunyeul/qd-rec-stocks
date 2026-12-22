@@ -28,11 +28,13 @@ COLUMNS = ["name", "sector", "industry", "business_summary", "market_cap", "pe_t
 FILING_LAG_DAYS = 60
 # Name and description do not change with t; sector and summary text are taken from today.
 STATIC_INFO = {"shortName": "name", "industry": "industry", "longBusinessSummary": "business_summary",
-               "sharesOutstanding": "shares_now"}
+               "sharesOutstanding": "shares_now", "impliedSharesOutstanding": "shares_all_classes"}
+_SHARE_KEYS = ("shares_now", "shares_all_classes")
 _ROWS = {
     "revenue": ["Total Revenue", "Operating Revenue"],
     "operating_income": ["Operating Income", "Total Operating Income As Reported"],
     "net_income": ["Net Income Common Stockholders", "Net Income"],
+    "diluted_shares": ["Diluted Average Shares", "Basic Average Shares"],
     "equity": ["Stockholders Equity", "Common Stock Equity"],
     "debt": ["Total Debt"],
 }
@@ -52,8 +54,8 @@ def fetch_raw(ticker: str) -> dict:
     tk = yf.Ticker(ticker)
     info = tk.info or {}
     income, balance = tk.income_stmt, tk.balance_sheet
-    statements = pd.DataFrame({key: _pick(income if key in ("revenue", "operating_income", "net_income")
-                                          else balance, names) for key, names in _ROWS.items()})
+    statements = pd.DataFrame({key: _pick(balance if key in ("equity", "debt") else income, names)
+                               for key, names in _ROWS.items()})
     statements.index = pd.to_datetime(statements.index)
     return {
         "info": {col: info.get(key) for key, col in STATIC_INFO.items()},
@@ -71,12 +73,29 @@ def _ratio(a, b):
     return None if a is None or not b else a / b
 
 
+def share_counts(info: dict, diluted=None) -> tuple[float | None, float | None]:
+    """(shares for the market cap, shares for P/E and P/B), both on today's split basis.
+
+    Yahoo's sharesOutstanding covers only the quoted class (GOOG: class C, under half
+    of Alphabet), while net income and equity belong to every class, so its
+    impliedSharesOutstanding is used. That count also includes units of a subsidiary
+    that convert into the stock (IBKR), whose profit is not in the common
+    stockholders' net income; there the statement's own diluted share count is close
+    to the quoted class, and the ratios keep the quoted class.
+    """
+    quoted, implied, diluted = _num(info.get("shares_now")), _num(info.get("shares_all_classes")), _num(diluted)
+    every = implied or quoted
+    if quoted and diluted and every > 1.2 * quoted and abs(diluted / quoted - 1) < 0.2:
+        return every, quoted
+    return every, every
+
+
 def fundamentals_asof(raw: dict, t: date, close: pd.Series, spy: pd.Series) -> dict:
     """The fundamentals columns as they could have been known at t's close.
 
     `close` and `spy` are split-adjusted, not dividend-adjusted, daily closes.
 
-    shortcut: market cap = today's share count x close at t, so buybacks or
+    shortcut: market cap = today's share count (all classes) x close at t, so buybacks or
     issuance since t shift P/E and P/B by a few percent; use dated share counts
     if valuation levels start to matter.
     """
@@ -84,21 +103,26 @@ def fundamentals_asof(raw: dict, t: date, close: pd.Series, spy: pd.Series) -> d
     filed = st[st.index + pd.Timedelta(days=FILING_LAG_DAYS) <= pd.Timestamp(t)]
     close = close[close.index.date <= t].dropna()
     row = {col: None for col in COLUMNS}
-    row.update({k: v for k, v in raw["info"].items() if k != "shares_now"})
+    row.update({k: v for k, v in raw["info"].items() if k not in _SHARE_KEYS})
     row["sector"] = None  # the universe's GICS sector is used
     if close.empty:
         return {**row, "error": "no closes on or before t"}
     price = float(close.iloc[-1])
-    cap = _num(raw["info"].get("shares_now")) and raw["info"]["shares_now"] * price
-    row["market_cap"] = cap
+    diluted = filed["diluted_shares"].iloc[-1] if len(filed) and "diluted_shares" in filed else None
+    cap_shares, ratio_shares = share_counts(raw["info"], diluted)
+    row["market_cap"] = cap_shares and cap_shares * price
+    cap = ratio_shares and ratio_shares * price
     if not filed.empty:
         fy = filed.iloc[-1]
         row["pe_trailing"] = _ratio(cap, fy["net_income"]) if (_num(fy["net_income"]) or 0) > 0 else None
         row["pb"] = _ratio(cap, fy["equity"]) if (_num(fy["equity"]) or 0) > 0 else None
         row["operating_margin"] = _ratio(fy["operating_income"], fy["revenue"])
         row["profit_margin"] = _ratio(fy["net_income"], fy["revenue"])
-        row["roe"] = _ratio(fy["net_income"], fy["equity"])
-        de = _ratio(fy["debt"], fy["equity"])
+        # Ratios to a negative book value (years of buybacks) read as losses or no debt; leave them out.
+        row["negative_equity"] = (_num(fy["equity"]) or 0) < 0
+        equity = None if row["negative_equity"] else fy["equity"]
+        row["roe"] = _ratio(fy["net_income"], equity)
+        de = _ratio(fy["debt"], equity)
         row["debt_to_equity"] = None if de is None else de * 100  # yfinance reports percent
         row["fiscal_year_end"] = filed.index[-1].date().isoformat()
         if len(filed) >= 2:
@@ -122,10 +146,16 @@ def fundamentals_asof(raw: dict, t: date, close: pd.Series, spy: pd.Series) -> d
 def _raw_cache(tickers: list[str]) -> dict:
     path = config.DATA_DIR / "history_raw.pkl"
     cache = pickle.loads(path.read_bytes()) if path.exists() else {}
-    for i, tk in enumerate(tk for tk in tickers if tk not in cache):
+    # Entries cached before a field was added here are fetched again.
+    current = {tk for tk, raw in cache.items() if set(STATIC_INFO.values()) <= set(raw["info"])
+               and set(_ROWS) <= set(raw["statements"].columns)}
+    for tk in tickers:
+        if tk in current:
+            continue
         try:
             cache[tk] = fetch_raw(tk)
         except Exception as e:  # keep going; the ticker gets an error row
+            cache.pop(tk, None)
             print(f"  [backfill] {tk}: {type(e).__name__}: {e}")
         time.sleep(config.REQUEST_PAUSE_SEC)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +183,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     dates = sorted(clock.parse_date(s) for s in args.dates.split(","))
 
-    # Each t gets the S&P 100 as Wikipedia listed it at t's close (no survivorship bias),
+    # Each t gets the index as Wikipedia listed it at t's close (no survivorship bias),
     # unless a fixed universe file is given.
     members_at = {}
     for t in dates:
@@ -174,14 +204,17 @@ def main(argv=None) -> int:
         if snapshot.exists("fundamentals", t) and not args.overwrite:
             print(f"[backfill] {t} prices and fundamentals exist, skipping")
             continue
-        snapshot.write(members, "universe", t, overwrite=args.overwrite)
-        snapshot.write(prices.collect(tickers + [config.BENCHMARK_TICKER], t), "prices", t, overwrite=args.overwrite)
+        px = prices.collect(tickers + [config.BENCHMARK_TICKER], t)
         rows = []
         for tk in tickers:
             row = (fundamentals_asof(cache[tk], t, closes[tk], closes[config.BENCHMARK_TICKER])
                    if tk in cache and tk in closes.columns else {"error": "no history"})
             rows.append({**row, "ticker": tk, "fetched_at": f"reconstructed as of {t}"})
         df = pd.DataFrame(rows)
+        # Fundamentals go last and mark the date as done; without them, what an interrupted
+        # run left behind is replaced.
+        snapshot.write(members, "universe", t, overwrite=True)
+        snapshot.write(px, "prices", t, overwrite=True)
         snapshot.write(df, "fundamentals", t, overwrite=args.overwrite)
         print(f"[backfill] {t}: {len(df)} fundamentals rows, {int(df['error'].notna().sum())} with errors")
     return 0

@@ -115,10 +115,15 @@ def cap_bucket(cap) -> str:
     return "small (< $2B)"
 
 
+# Not after "Inc.", "U.S." or an initial, which do not end a sentence.
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!\b[A-Z]\.)(?<!\bInc\.)(?<!\bCo\.)(?<!\bCos\.)(?<!\bCorp\.)(?<!\bLtd\.)"
+                           r"(?<!\bSt\.)(?<!\bDr\.)(?<!\bvs\.)(?<!\bNo\.)\s+(?=[A-Z0-9\"'(])")
+
+
 def _first_sentences(text: str | None, n: int = 3) -> str:
     if not text:
         return ""
-    return " ".join(re.split(r"(?<=[.!?])\s+", text.strip())[:n])
+    return " ".join(_SENTENCE_END.split(text.strip())[:n])
 
 
 _NAME_SUFFIX = re.compile(
@@ -172,17 +177,22 @@ def item_text(row: dict) -> str:
         f"avg daily dollar volume (20d): {_money(row.get('avg_dollar_volume_20d'))}",
     ]
     if row.get("fundamentals_date"):
-        # yfinance 1.x returns dividendYield in percent (0.41 = 0.41%); see ingest/fundamentals.py.
+        # dividend_yield is in percent (0.41 = 0.41%); see ingest/backfill.py.
         dy = row.get("dividend_yield")
+        # The ratios rest on the last annual report, so say which one: the news may quote newer quarters.
+        fy = f"fiscal year ended {row['fiscal_year_end']}" if row.get("fiscal_year_end") else "latest fiscal year"
+        # Past snapshots have no analyst estimates; an "N/A" there was read as a warning sign.
+        fwd = f"forward {_num(row['pe_forward'])}; " if row.get("pe_forward") is not None else ""
+        neg = "not meaningful (negative equity)" if row.get("negative_equity") else None
         numbers += [
-            f"- Valuation (as of {row['fundamentals_date']}): P/E trailing {_num(row.get('pe_trailing'))}, "
-            f"forward {_num(row.get('pe_forward'))}; P/B {_num(row.get('pb'))}; "
+            f"- Valuation (price on {row['fundamentals_date']}, earnings and book value from the {fy}): "
+            f"P/E trailing {_num(row.get('pe_trailing'))}; {fwd}P/B {neg or _num(row.get('pb'))}; "
             f"dividend yield {'N/A' if dy is None else f'{dy:.2f}%'}; beta {_num(row.get('beta'), '.2f')}",
-            f"- Growth (YoY): revenue {_pct(row.get('revenue_growth_yoy'))}, "
+            f"- Growth ({fy} vs the year before): revenue {_pct(row.get('revenue_growth_yoy'))}, "
             f"earnings {_pct(row.get('earnings_growth_yoy'))}",
-            f"- Profitability: operating margin {_pct(row.get('operating_margin'), signed=False)}, "
-            f"net margin {_pct(row.get('profit_margin'), signed=False)}, ROE {_pct(row.get('roe'), signed=False)}; "
-            f"debt/equity {_num(row.get('debt_to_equity'))}%",
+            f"- Profitability ({fy}): operating margin {_pct(row.get('operating_margin'), signed=False)}, "
+            f"net margin {_pct(row.get('profit_margin'), signed=False)}, ROE {neg or _pct(row.get('roe'), signed=False)}; "
+            f"debt/equity {neg or ('N/A' if row.get('debt_to_equity') is None else _num(row['debt_to_equity']) + '%')}",
         ]
     else:
         numbers.append("- Valuation and fundamentals: not available at this snapshot")

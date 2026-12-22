@@ -18,7 +18,6 @@ import time
 from pathlib import Path
 
 from shared.archive_format import load_archive
-from shared.paths import find_latest_archive
 
 ROOT = Path(__file__).resolve().parent.parent
 # Month ends after the proposer's knowledge cutoff (gemini-3.5-flash-lite, March 2026),
@@ -73,12 +72,23 @@ def run(module: str, *args: str, **env: str) -> None:
     subprocess.run(cmd, cwd=ROOT, env={**os.environ, **ENV, **env}, check=True)
 
 
-def latest(tag: str, stage: str) -> str | None:
-    """The newest completed archive for this tag and stage, or None."""
+def latest(tag: str, stage: str, iterations: int | None = None) -> str | None:
+    """The newest completed archive for this tag, stage and pair of models, or None. With
+    `iterations`, runs of another size are passed over, so a 10-evaluation trial neither
+    stands in for a full run nor hides one."""
     from apps.stocks import config  # imported after ENV is set, for its model suffixes
 
-    path = find_latest_archive(config.ARCHIVES_DIR, tag, f"{stage}{config.PROPOSER_SUFFIX}{config.JUDGE_SUFFIX}")
-    return path if path and load_archive(path)["metadata"].get("completed_at") else None
+    stem = f"*_{tag}_{stage}{config.PROPOSER_SUFFIX}{config.JUDGE_SUFFIX}"
+    root = Path(config.ARCHIVES_DIR)
+    # "-2" is what unique_archive_path adds to a second file of the same minute.
+    paths = [*root.glob(f"{stem}.json"), *root.glob(f"{stem}-[0-9].json")]
+    for path in sorted(paths, key=lambda p: (p.name[:15], p.stat().st_mtime), reverse=True):
+        meta = load_archive(str(path))["metadata"]
+        cfg = meta["config"]
+        if (meta.get("completed_at") and iterations in (None, cfg.get("num_iterations"))
+                and (cfg["proposer_model"], cfg["judge_model"]) == (config.PROPOSER_MODEL, config.JUDGE_MODEL)):
+            return str(path)
+    return None
 
 
 def main() -> int:
@@ -115,7 +125,7 @@ def main() -> int:
         variants = args.variants.split(",")
         if args.variants == ",".join(DEFAULT_VARIANTS) and not args.no_extra:
             variants += EXTRA.get(t, [])
-        unfinished = [v for v in variants if not latest(tag_of(t, v), VARIANTS[v][0])]
+        unfinished = [v for v in variants if not latest(tag_of(t, v), VARIANTS[v][0], args.iterations)]
         if unfinished and args.step and started >= args.step:
             continue  # left for the next --step call
         started += bool(unfinished)
@@ -124,7 +134,7 @@ def main() -> int:
             env = {"SNAPSHOT_DATE": t, "ANONYMIZE": "1" if anon else "0"}
             tag = tag_of(t, variant)
             if variant not in unfinished:
-                runs.append({"t": t, "method": variant, "archive": latest(tag, method)})
+                runs.append({"t": t, "method": variant, "archive": latest(tag, method, args.iterations)})
                 continue
             left = remaining_budget()
             if left is not None and left < args.min_budget:
@@ -136,9 +146,9 @@ def main() -> int:
             # Each card mode gets its own seed archive, shared by the methods that use it.
             if not latest(tag, "seed"):
                 run("apps.stocks.seed", **env)
-            if not latest(tag, method):
+            if not latest(tag, method, args.iterations):
                 run("apps.stocks.qd_rec", "--method", method, "--iterations", str(args.iterations), **env)
-            archive = latest(tag, method)
+            archive = latest(tag, method, args.iterations)
             # Includes this date's cards and seed when this run was the first to need them.
             costs[archive] = {"cost": round(settled_usage() - spent, 4),
                               "minutes": round((time.time() - started_at) / 60, 1)}

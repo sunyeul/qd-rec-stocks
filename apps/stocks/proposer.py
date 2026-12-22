@@ -95,7 +95,10 @@ async def _critique_once(stock: dict, hypothesis: str) -> dict:
         ],
         response_format={"type": "json_object"},
     )
-    return loads_lenient(response.choices[0].message.content)
+    result = loads_lenient(response.choices[0].message.content)
+    if isinstance(result.get("critique"), list):  # no schema here, so bullets sometimes come as a list
+        result["critique"] = "\n".join(f"- {str(b).strip().removeprefix('- ')}" for b in result["critique"])
+    return result
 
 
 def _format_context(entries: list[dict]) -> str:
