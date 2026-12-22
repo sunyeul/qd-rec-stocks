@@ -29,9 +29,15 @@ _SUFFIX = re.compile(r"[\s,]+(inc|corp|corporation|companies|company|co|plc|ltd|
                      re.IGNORECASE)
 
 
+# Without the suffix these names are everyday words ("News") or an index ("Dow").
+_KEEP_SUFFIX = {"News Corp", "Dow Inc."}
+
+
 def search_name(name: str) -> str:
     """"Walt Disney Company (The)" -> "Walt Disney"; "Apple Inc." -> "Apple"."""
     name = re.sub(r"\s*\(.*?\)", "", name).strip()
+    if name in _KEEP_SUFFIX:
+        return name
     return _SUFFIX.sub("", name).strip() or name
 
 

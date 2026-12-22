@@ -7,7 +7,7 @@ uv run python -m ingest.backfill --dates 2026-04-30,2026-05-29 --index sp500
 ```
 
 - 저장 위치: `data/backtest500/snapshots/` (`QD_STOCKS_DATA`로 변경)
-- 이미 있는 날짜는 건너뛴다. 다시 만들려면 `--overwrite`.
+- 이미 있는 날짜는 건너뛴다. 중간에 끊긴 날짜는 다시 실행하면 이어서 만든다. 다시 만들려면 `--overwrite`.
 - 테스트: `uv run python -m pytest tests -q` (네트워크 불필요)
 
 ## 무엇을 어떻게 만드나
@@ -27,7 +27,7 @@ uv run python -m ingest.backfill --dates 2026-04-30,2026-05-29 --index sp500
 
 ## 알려진 한계
 
-- 시가총액은 오늘의 주식 수 × t 종가라, 그 뒤의 자사주 매입·증자만큼 PER·PBR이 몇 % 어긋날 수 있다.
+- 시가총액은 오늘의 주식 수(Yahoo `impliedSharesOutstanding`, 모든 클래스 합산) × t 종가라, 그 뒤의 자사주 매입·증자만큼 PER·PBR이 몇 % 어긋날 수 있다.
 - 사업 요약은 오늘 받은 설명이다.
 - 뉴스는 오늘의 검색 순위가 고른 과거 기사이고, 본문 없이 제목만 있다.
 - 나중에 인수되거나 티커가 바뀐 종목(예: BK, CTRA)은 Yahoo에 데이터가 없어 빠진다(날짜당 몇 종목).
