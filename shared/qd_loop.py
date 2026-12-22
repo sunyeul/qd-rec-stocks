@@ -68,7 +68,9 @@ class Domain:
 async def _run(d: Domain, args: argparse.Namespace) -> None:
     cfg = d.config
     profile, method, iterations, seed = args.profile, args.method, args.iterations, args.seed
-    selection = "thompson" if method == "qd_rec" else "random"
+    selection = "thompson" if method == "qd_rec" else "balanced" if args.balanced else "random"
+    if args.balanced and (method == "qd_rec" or not d.revisit_items):
+        raise ValueError("--balanced replaces the random selection of a domain that may revisit items")
     profile_text = d.profiles.get_profile_text(profile)
     tag = d.profiles.profile_tag(profile)
 
@@ -190,6 +192,10 @@ async def _run(d: Domain, args: argparse.Namespace) -> None:
                 rng=rng, ts=ts, pool=ts_pool, k=n, archive=snapshot,
                 item_embedding=item_embedding, beta=args.ts_diversity_beta, excluded_ids=excluded,
             )
+        elif selection == "balanced":
+            while len(pending) < n:  # another shuffled round over the whole pool
+                pending.extend(random.sample(pool, len(pool)))
+            batch = [pending.popleft() for _ in range(n)]
         elif d.revisit_items:
             batch = [None] * n  # each slot draws its random item below
         else:
@@ -214,6 +220,8 @@ async def _run(d: Domain, args: argparse.Namespace) -> None:
                 print(f"  [{i}/{len(results)}] FAILED: {type(r).__name__}: {r}")
                 if not d.revisit_items and selection == "random":
                     pending.append(batch[i - 1])
+                elif selection == "balanced":
+                    pending.appendleft(batch[i - 1])  # still owed its turn in this round
                 continue
             entry = r["new_entry"]
             if not d.revisit_items:
@@ -250,6 +258,9 @@ def run_qd_loop(d: Domain) -> None:
                     help="qd_rec = QD-Rec (few-shot, Thompson selection); novelty_evo = Novelty+Evo "
                          "(few-shot, random selection); novelty = Novelty (zero-shot, random selection) "
                          "(default: %(default)s)")
+    ap.add_argument("--balanced", action="store_true",
+                    help="random methods only: visit every item once per shuffled round instead of drawing "
+                         "with replacement")
     ap.add_argument("--ts-sigma", type=float, default=TS_SIGMA,
                     help="QD-Rec bandit: reward noise standard deviation (default: %(default)s)")
     ap.add_argument("--ts-diversity-beta", type=float, default=TS_DIVERSITY_BETA,

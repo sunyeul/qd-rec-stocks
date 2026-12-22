@@ -66,6 +66,8 @@ def portfolio_metrics(tickers: list[str], closes: pd.DataFrame, t: date) -> dict
         fwd = _forward(closes, t, name)
         out[f"excess_{name}"] = (float("nan") if fwd is None else
                                  float(fwd[tickers].mean() - ROUND_TRIP_COST - fwd[BENCHMARK_TICKER]))
+        # Treats the stocks as independent, so it is a lower bound on the uncertainty.
+        out[f"se_{name}"] = float("nan") if fwd is None else float(fwd[tickers].sem())
     if _forward(closes, t, PRIMARY) is None:
         out["holding_corr"] = float("nan")
     else:
@@ -128,7 +130,11 @@ def archive_metrics(entries: list[dict], closes: pd.DataFrame, t: date, driver_o
     emb /= np.linalg.norm(emb, axis=1, keepdims=True)
     evaluated = [e for e in entries if e.get("method") != "seed"]
     top = active_quality_curve(entries, top=N_DEFAULT)
-    extra = {"ideas_per_stock": len(active) / max(1, len({e["item_id"] for e in active})),
+    new_scores = pd.Series([e["judgment"]["score"] for e in evaluated], dtype=float)
+    per_stock = pd.Series([e["item_id"] for e in active]).value_counts()
+    extra = {"stocks_with_2plus": int((per_stock >= 2).sum()),  # rival ideas kept side by side on one stock
+             "mean_new_score": float(new_scores.mean()), "new_score_se": float(new_scores.sem()),
+             "ideas_per_stock": len(active) / max(1, len({e["item_id"] for e in active})),
              "parent_influence": parent_influence(entries),
              "top20_quality_gain": top[-1] - top[0] if top else float("nan"),
              "proposal_trend": proposal_trend(entries)}
@@ -310,14 +316,18 @@ def main(argv=None) -> int:
           f"{N_DEFAULT}, at most {K_DEFAULT} per sector, equal weight. Means are over snapshots.", "",
           "## A. What was recommended, and why", *picks_md, "",
           "## B. What happened next", "",
-          table(["n", "excess_1m", "excess_3m", f"hit_rate_{PRIMARY}", "holding_corr", "periods"]), "",
+          "se = standard deviation of the holdings' returns / sqrt(n), averaged over snapshots. For one snapshot, "
+          "an excess within about two se of zero can be luck.", "",
+          table(["n", "excess_1m", "se_1m", "excess_3m", "se_3m", f"hit_rate_{PRIMARY}", "holding_corr", "periods"]), "",
           "## C. Feasibility", "",
           table(["cost", "minutes", "verifier_fail_rate", "stocks_covered", "active"], runs_only=True), "",
           "## D. Impact: did higher scores pick better stocks?", "",
           "Pooled IC = rank correlation of judge score and excess return, within-date ranks stacked over dates.", "",
           _markdown(pooled) if len(pooled) else "(none)", "",
           "## E. What made it QD-Rec (against the Novelty contrast)", "",
-          table(["stocks_covered", "active", "ideas_per_stock", "driver_entropy", "diversity", "mean_score",
+          "mean_new_score = judge score of every new thesis, kept or not; mean_score = of the ideas in the final "
+          "archive. stocks_with_2plus = stocks holding two or more ideas at the end.", "",
+          table(["stocks_covered", "active", "ideas_per_stock", "stocks_with_2plus", "mean_new_score", "new_score_se", "driver_entropy", "diversity", "mean_score",
                  "top20_quality_gain", "proposal_trend", "parent_influence"], runs_only=True), "", *traits_md, "",
           "## Appendix: every metric per snapshot", "", _markdown(df.drop(columns=["portfolio"], errors="ignore").round(4))]
     out.with_suffix(".md").write_text("\n".join(md), encoding="utf-8")

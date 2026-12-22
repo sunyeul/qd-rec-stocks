@@ -78,6 +78,20 @@ uv run python -m scripts.backtest --step 1     # 다음 날짜 하나, 리포트
 - 비용: 평가 1회 약 $0.002, 날짜당 뉴스 요약 약 $0.15. 예산 확인은 키 한도와 계정 잔액 중 작은 쪽
 - 리포트: `reports/backtest500.md` (A~E 순서)
 
+### 소규모 실험 (`--pool-size`)
+
+```
+uv run python -m scripts.backtest --pool-size 50 --iterations 10   # 시험: 오류와 비용 확인
+uv run python -m scripts.backtest --pool-size 50                   # 본 실행
+```
+
+- 종목: t 당시 S&P 500에서 섹터별로 고르게 뽑은 50개. 티커 해시 순서로 뽑아 실행마다 같고, 가격이나 수익은 쓰지 않는다. t 이후 사라진 티커가 뽑히면 데이터가 없어 50개보다 적을 수 있다.
+- 기본값: 2026-04-30 하루, 방법별 100회(종목 수의 2배), QD-Rec과 `novelty_balanced`. `novelty_balanced`는 예시 없이 쓰되 모든 종목을 한 바퀴에 한 번씩 무작위 순서로 돈다. 종목당 평가 횟수가 같아, 중복 추출 때문에 탐색 범위가 좁아 보이는 문제가 없다.
+- 저장: `data/pool50/`, `archives/pool50/`, `reports/pool50.*`. `backtest500`의 데이터와 리포트는 건드리지 않는다(`reports/drivers_cache.json`에는 새 항목이 추가된다).
+- 비용: 약 $0.37로 추정(2026-04-30 기록에서 환산, 실측 아님).
+- 볼 것: 한 종목에 아이디어가 2개 이상 남은 종목 수(`stocks_with_2plus`), 새 논리의 평균 점수(`mean_new_score`)와 표준오차. 두 방법의 점수 차이는 약 0.6점은 돼야 구분된다. 수익은 표준오차가 커서 판단하지 않는다.
+- 규모를 키우는 기준: QD-Rec의 `stocks_with_2plus`가 10 이상이면 공존이 작동하는 것이다. QD-Rec이 더 낫다고 보려면 `novelty_balanced`보다도 나아야 하고, 시드를 바꿔도 같아야 한다. 둘 다 1개 수준이면 횟수를 늘리지 말고 새로움 판정부터 고친다.
+
 ## 결과 (2026-04-30만 실행하고 멈춤)
 
 > 아래 수치와 `reports/`는 2026-12-22 수정 전 코드로 만든 것이다. 그때는 복수 클래스 종목의 시가총액·PER·PBR이 낮게 계산됐고(GOOG, BRK-B, FOX, NWSA 등), 카드에 "forward N/A"가 표시됐으며, 숫자 검증이 단어로 쓴 숫자·부호·항목을 확인하지 않았다. 다시 실행하려면 `archives/backtest500`의 기존 파일을 옮기고 `uv run python -m ingest.backfill --dates 2026-04-30 --overwrite`를 먼저 실행한다(뉴스도 다시 수집된다).
