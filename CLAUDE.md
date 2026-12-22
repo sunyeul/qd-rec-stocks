@@ -20,7 +20,7 @@ Sakana AI의 [QD-Rec](https://github.com/SakanaAI/QD-Rec)을 미국 주식 아�
 - `apps/stocks/`: 종목 카드, 제안·반론·숫자 검증·Jev 심사, QD-Rec 루프 연결
 - `portfolio/build.py`: 아카이브 → 상위 20, 섹터당 3
 - `evaluation/`: t 이후 수익, 리포트(A~E), 수익 원천 분류
-- `scripts/backtest.py`: 전체 실행(`--step 1`이면 날짜 하나씩)
+- `scripts/backtest.py`: 전체 실행(`--step 1`이면 날짜 하나씩, `--pool-size 50`이면 50종목 소규모 실험이고 `pool50` 이름으로 따로 저장)
 - `shared/`(원본 코어)는 최소한으로만 수정한다.
 
 ## 코드 규칙

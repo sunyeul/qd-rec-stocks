@@ -5,6 +5,7 @@ which tickers were investable on each date (no survivorship bias from
 re-reading today's list).
 """
 
+import hashlib
 from io import StringIO
 
 import pandas as pd
@@ -52,6 +53,22 @@ def _parse(html: str, index: str) -> pd.DataFrame:
     if not lo <= len(out) <= hi:
         raise ValueError(f"{index} table has {len(out)} rows; the page layout may have changed")
     return out.drop_duplicates("ticker").reset_index(drop=True)
+
+
+def sector_sample(members: pd.DataFrame, n: int, seed: int = 0) -> pd.DataFrame:
+    """`n` members spread as evenly over the sectors as their sizes allow, in ticker order.
+
+    Tickers are ranked by a hash, not by a draw from the list, so the sample uses nothing
+    but names and sectors and stays almost the same when a few index members change.
+    """
+    if not 0 < n <= len(members):
+        raise ValueError(f"cannot sample {n} of {len(members)} members")
+    key = members["ticker"].map(lambda tk: hashlib.sha256(f"{seed}:{tk}".encode()).hexdigest())
+    ranked = members.assign(_key=key).sort_values("_key")
+    # Every sector's first stock, then every sector's second, ... until n are taken.
+    ranked["_turn"] = ranked.groupby("sector").cumcount()
+    picked = ranked.sort_values(["_turn", "_key"]).head(n)
+    return picked.drop(columns=["_key", "_turn"]).sort_values("ticker").reset_index(drop=True)
 
 
 def load_csv(path: str) -> pd.DataFrame:

@@ -8,6 +8,7 @@ uv run python -m ingest.backfill --dates 2026-04-30,2026-05-29 --index sp500
 
 - 저장 위치: `data/backtest500/snapshots/` (`QD_STOCKS_DATA`로 변경)
 - 이미 있는 날짜는 건너뛴다. 중간에 끊긴 날짜는 다시 실행하면 이어서 만든다. 다시 만들려면 `--overwrite`.
+- `--sample 50`은 섹터별로 고르게 50종목만 모은다. `QD_STOCKS_DATA`를 따로 지정해서 쓴다(`scripts.backtest --pool-size 50`이 알아서 한다).
 - 테스트: `uv run python -m pytest tests -q` (네트워크 불필요)
 
 ## 무엇을 어떻게 만드나
